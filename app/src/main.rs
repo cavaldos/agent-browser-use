@@ -1092,6 +1092,7 @@ impl HubState {
 
 pub struct Hub {
     state: Mutex<HubState>,
+    tab_allocation: tokio::sync::Mutex<()>,
     /// `h.browser` (None = `-no-browser`); set once before serving
     browser: OnceLock<Arc<dyn browser::BrowserApi>>,
     hooks: OnceLock<Arc<dyn HubHooks>>,
@@ -1199,6 +1200,7 @@ impl Hub {
                 chat_wake: wake,
                 human_last: None,
             }),
+            tab_allocation: tokio::sync::Mutex::new(()),
             browser: OnceLock::new(),
             hooks: OnceLock::new(),
         });

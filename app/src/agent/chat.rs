@@ -5,6 +5,7 @@
 // ReadChat and formatChat (the MCP-facing half) use `HubState::chat_wake` (a watch counter) in place
 // of closed-channel wake-up: subscribe under the lock, wait on `changed` after unlocking.
 
+use crate::browser::{BResult, Browser, TabInfo};
 use crate::{agent, ChatMsg, Hub, HubState, Msg, User};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,16 @@ pub struct Seat {
     pub listening: i64,
     /// why it left the room: "" still here, "self" (browser_disconnect / session ended), else the person who disconnected it
     pub gone: String,
+    current_tab: String,
+    tabs: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SeatTab<'a> {
+    Current,
+    Explicit(&'a str),
+    Select(&'a str),
+    New { background: bool },
 }
 
 /// shares `*Seat`; the map and the MCP session both hold it. Lock it only while holding the hub
@@ -166,11 +177,16 @@ impl HubState {
             _ => return,
         }
         self.seats.remove(handle);
-        lock(seat).gone = if by.is_empty() {
-            "self".into()
-        } else {
-            by.into()
-        };
+        {
+            let mut s = lock(seat);
+            s.gone = if by.is_empty() {
+                "self".into()
+            } else {
+                by.into()
+            };
+            s.tabs.clear();
+            s.current_tab.clear();
+        }
         self.broadcast_seats();
         if self.ctrl_is_agent() && self.agent.user().id == seat_user(handle).id {
             hub.hooks_agent_release(self); // give control back to whoever had it
@@ -246,6 +262,76 @@ impl HubState {
         self.chat_wake.send_modify(|v| *v += 1);
     }
 
+    /// Resolve against live tabs before reserving a tab for this MCP connection.
+    fn seat_tab_choice(
+        &self,
+        seat: &SeatRef,
+        request: SeatTab<'_>,
+        tabs: &[TabInfo],
+        active: &str,
+    ) -> BResult<Option<String>> {
+        let live = |id: &str| tabs.iter().any(|t| t.id == id);
+        let taken = |id: &str| {
+            self.seats
+                .values()
+                .any(|other| !Arc::ptr_eq(other, seat) && lock(other).tabs.iter().any(|t| t == id))
+        };
+        match request {
+            SeatTab::New { .. } => Ok(None),
+            SeatTab::Explicit(id) | SeatTab::Select(id) => {
+                if !live(id) {
+                    return Err(format!("tab not found: {id}"));
+                }
+                if taken(id) {
+                    return Err(format!(
+                        "Tab {id} is in use by another agent. Omit tabId to use your own tab."
+                    ));
+                }
+                Ok(Some(id.to_owned()))
+            }
+            SeatTab::Current => {
+                let s = lock(seat);
+                if live(&s.current_tab) {
+                    return Ok(Some(s.current_tab.clone()));
+                }
+                if !s.current_tab.is_empty() {
+                    if let Some(id) = s.tabs.iter().find(|id| live(id)) {
+                        return Ok(Some(id.clone()));
+                    }
+                }
+                Ok((live(active) && !taken(active)).then(|| active.to_owned()))
+            }
+        }
+    }
+
+    fn reserve_seat_tab(
+        &self,
+        seat: &SeatRef,
+        request: SeatTab<'_>,
+        tabs: &[TabInfo],
+        id: &str,
+    ) -> BResult<()> {
+        let mut s = lock(seat);
+        if !self
+            .seats
+            .get(&s.handle)
+            .is_some_and(|other| Arc::ptr_eq(other, seat))
+        {
+            return Err("browser session disconnected".into());
+        }
+        s.tabs.retain(|old| tabs.iter().any(|t| &t.id == old));
+        if !s.tabs.iter().any(|old| old == id) {
+            s.tabs.push(id.to_owned());
+        }
+        if matches!(
+            request,
+            SeatTab::Current | SeatTab::Select(_) | SeatTab::New { background: false }
+        ) {
+            s.current_tab = id.to_owned();
+        }
+        Ok(())
+    }
+
     /// agentAs makes the shared agent (the one holding control) show as this seat. caller holds h.mu
     pub fn agent_as(&mut self, handle: &str, seat: &SeatRef) {
         lock(seat).last_seen = Instant::now();
@@ -292,6 +378,8 @@ impl Hub {
                 last_read: None,
                 listening: 0,
                 gone: String::new(),
+                current_tab: String::new(),
+                tabs: Vec::new(),
             }));
             st.seats.insert(handle, s.clone());
             s
@@ -325,6 +413,29 @@ impl Hub {
             }
             by => Err(format!("{by} disconnected you (@{handle}) from the shared browser. Stop using the browser tools; to use it again, the user has to reconnect you (restart this MCP server connection)")),
         }
+    }
+
+    pub(crate) fn seat_current_tab(&self, seat: &SeatRef) -> String {
+        let _hub = self.lock();
+        lock(seat).current_tab.clone()
+    }
+
+    /// Keep selection and blank-tab creation atomic between MCP agents, not page actions.
+    pub(crate) async fn seat_tab(
+        &self,
+        browser: &Arc<Browser>,
+        seat: &SeatRef,
+        request: SeatTab<'_>,
+    ) -> BResult<String> {
+        let _allocation = self.tab_allocation.lock().await;
+        let (tabs, active, _, _) = browser.state();
+        let choice = self.lock().seat_tab_choice(seat, request, &tabs, &active)?;
+        let id = match choice {
+            Some(id) => id,
+            None => browser.create_tab(None).await?.id.clone(),
+        };
+        self.lock().reserve_seat_tab(seat, request, &tabs, &id)?;
+        Ok(id)
     }
 
     /// seatCount is how many coding agents are connected.
@@ -487,4 +598,49 @@ pub fn format_chat(msgs: &[ChatMsg], all: bool, s: &Seat) -> String {
     }
     b.push_str("\nReply with browser_say. For an element code like el-3f9a, call browser_get_element; for a flow id like flow-3fa9c1, call browser_get_flow.\n");
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_seats_keep_their_own_current_tab() {
+        let hub = Hub::new("");
+        let a = hub.register_seat("coder", true);
+        let b = hub.register_seat("coder", true);
+        let tabs = ["one", "two", "three"].map(|id| TabInfo {
+            id: id.into(),
+            ..Default::default()
+        });
+        let st = hub.lock();
+        let current = |seat, active, tabs| {
+            st.seat_tab_choice(seat, SeatTab::Current, tabs, active)
+                .unwrap()
+        };
+        assert_eq!(current(&a, "one", &tabs[..1]).as_deref(), Some("one"));
+        st.reserve_seat_tab(&a, SeatTab::Current, &tabs[..1], "one")
+            .unwrap();
+        assert_eq!(current(&b, "one", &tabs[..1]), None); // requires a new tab
+        st.reserve_seat_tab(&b, SeatTab::Current, &tabs[..1], "two")
+            .unwrap();
+        assert_eq!(current(&a, "two", &tabs[..2]).as_deref(), Some("one"));
+        assert_eq!(current(&b, "one", &tabs[..2]).as_deref(), Some("two"));
+        assert!(st
+            .seat_tab_choice(&b, SeatTab::Explicit("one"), &tabs, "one")
+            .is_err());
+        st.reserve_seat_tab(&b, SeatTab::New { background: true }, &tabs[..2], "three")
+            .unwrap();
+        assert_eq!(current(&b, "three", &tabs).as_deref(), Some("two"));
+        assert_eq!(
+            current(&b, "one", &[tabs[0].clone(), tabs[2].clone()]).as_deref(),
+            Some("three")
+        );
+        drop(st);
+        hub.remove_seat(&a, "self");
+        let st = hub.lock();
+        assert!(st
+            .seat_tab_choice(&b, SeatTab::Select("one"), &tabs, "two")
+            .is_ok());
+    }
 }

@@ -25,6 +25,7 @@ use serde_json::json;
 
 use crate::agent::{cmp_or, eval_js_as, go_quote, parse_key, quote, Agent};
 use crate::browser::{normalize_url, BResult, Browser, BrowserHooks, Tab, TabInfo, View};
+use crate::chat::{SeatRef, SeatTab};
 use crate::{go_json, Client, Hub, HubState, Msg, OutMsg};
 
 const REC_BINDING: &str = "__abuRec";
@@ -1446,7 +1447,8 @@ impl Agent {
         repeat: i64,
         inputs: &HashMap<String, String>,
         skip_start: bool,
-    ) -> BResult<String> {
+        seat: Option<&SeatRef>,
+    ) -> BResult<(String, String)> {
         let f = load_flow(&self.b.opt.flow_dir, id)?;
         let repeat = repeat.clamp(1, MAX_REPEAT);
         let mut keys: Vec<&String> = inputs.keys().collect();
@@ -1498,15 +1500,17 @@ impl Agent {
             None,
         );
         let mut log = String::new();
+        let mut worker = None;
         for run in 1..=repeat {
             if repeat > 1 {
                 log.push_str(&format!("Run {run} of {repeat}:\n"));
             }
+            let a = worker.as_deref().unwrap_or(self);
             if !skip_start
                 && !f.start_url.is_empty()
-                && (run > 1 || !same_url(&self.page_url(), &f.start_url))
+                && (run > 1 || !same_url(&a.page_url(), &f.start_url))
             {
-                if let Err(e) = self.navigate(&f.start_url).await {
+                if let Err(e) = a.navigate(&f.start_url).await {
                     return Err(format!(
                         "{log}could not open the start page {}: {e}",
                         f.start_url
@@ -1524,7 +1528,32 @@ impl Agent {
                     ));
                 }
                 let input = inputs.get(&(i + 1).to_string());
-                let res = self.run_step(&s, input).await;
+                let a = worker.as_deref().unwrap_or(self);
+                let tab_action = match s.kind.as_str() {
+                    "tab_new" => Some("new"),
+                    "tab_switch" => Some("select"),
+                    "tab_close" => Some("close"),
+                    _ => None,
+                };
+                let res = if let Some(action) = tab_action {
+                    match a.tabs(action, s.index, &s.url, "", false, seat).await {
+                        Ok((note, id)) => {
+                            if let Some(seat) = seat {
+                                if action != "close" {
+                                    worker = Some(self.on_tab(&id));
+                                } else if id == a.tab_id {
+                                    let id =
+                                        self.hub.seat_tab(&self.b, seat, SeatTab::Current).await?;
+                                    worker = Some(self.on_tab(&id));
+                                }
+                            }
+                            Ok(note)
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    a.run_step(&s, input).await
+                };
                 if let Some(inp) = input {
                     if !s.secret {
                         // the log shows what was really typed or chosen
@@ -1545,7 +1574,7 @@ impl Agent {
                 }
             }
         }
-        Ok(log)
+        Ok((log, worker.as_deref().unwrap_or(self).tab_id.clone()))
     }
 
     async fn run_step(&self, s: &FlowStep, input: Option<&String>) -> BResult<String> {
@@ -1556,18 +1585,6 @@ impl Agent {
             "back" => self.history(-1).await.map(|_| String::new()),
             "forward" => self.history(1).await.map(|_| String::new()),
             "reload" => self.reload().await.map(|_| String::new()),
-            "tab_new" => self
-                .tabs("new", -1, &s.url, "", false)
-                .await
-                .map(|_| String::new()),
-            "tab_switch" => self
-                .tabs("select", s.index, "", "", false)
-                .await
-                .map(|_| String::new()),
-            "tab_close" => self
-                .tabs("close", s.index, "", "", false)
-                .await
-                .map(|_| String::new()),
             "key" => self.press(&s.value).await.map(|_| String::new()),
             "page" => {
                 // wait for the step before to land on that page; a different page is only a warning

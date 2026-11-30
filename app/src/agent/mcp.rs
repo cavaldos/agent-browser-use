@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::agent::{cmp_or, Agent};
-use crate::chat::SeatRef;
+use crate::chat::{SeatRef, SeatTab};
 use crate::observe::NetFilter;
 use crate::tools::{CookieArgs, UploadFile};
 use crate::{auth, go_json, golog, Hub, APP_NAME};
@@ -53,7 +53,7 @@ After an action, the result lists new console errors and failed requests ("Page 
 Files: browser_downloads waits for/reads downloaded files; browser_file_upload fills file inputs (from the upload folder only).
 Logins: browser_cookies, browser_storage and browser_state (save/load a whole session by name, or export/import sessions as a JSON file to move them between machines). browser_snapshot_diff shows what changed on the page. browser_emulate switches to a phone/tablet or changes locale, dark mode, location and network speed.
 People can chat with you from the viewer: when idle, call browser_read_chat (time: 60) to wait for messages written to you with @<your name> or @agent, and answer with browser_say.
-Tabs: call browser_tabs {action:"list"} before opening a tab. Reuse an existing tab by passing its tabId to browser_navigate. Open a tab only if you need to keep the current page or work in parallel. Close tabs you opened as soon as you finish with them using browser_tabs {action:"close", tabId}; never close somebody else's tab to free a slot. If you hit the shared tab limit, reuse a tab or close one of your own instead of retrying. After a failed open, list tabs before retrying.
+Tabs: each MCP connection keeps its own current tab. If the viewer's tab is already in use by another agent, your first page call opens a blank tab automatically. All tabs still share the browser profile. Call browser_tabs {action:"list"} to see tabs. Use a tabId or browser_tabs {action:"select"} for an available tab; another agent's tabs stay reserved for them. At the shared tab limit, reuse an available tab or close one you opened.
 Multi-agent: when a sub-agent needs a separate page, call browser_tabs {action:"new", background:true, url} and give it the tabId. A sub-agent passes tabId on every browser_* call; it then has its own cursor, refs and snapshots, and never touches other tabs. Calls on different tabs run concurrently, calls on the same tab run in order. Sub-agents may also share a tab: give each a distinct "agent" name; to run a multi-step sequence that depends on page state (pick a tool, then draw), wrap it in browser_lock_tab / browser_unlock_tab.
 Recorded flows: when a person's message contains an id like flow-3fa9c1 (often nothing else), it names a flow they recorded in the viewer. Look it up with browser_get_flow {flowId}, then do what they ask with it: replay it with browser_run_flow (repeat, inputs to change typed text), or follow its steps yourself to adapt them. With only the id and no other request, replay it once.
 If a tool says the agent is blocked, a person clicked "Block agent": wait, or ask them (browser_say) to click "Unblock"."#;
@@ -496,26 +496,42 @@ impl McpServer {
         } else {
             format!("{handle}/{}", args.agent) // its sub-agents
         };
+        let tab_id = match name {
+            "browser_tabs" | "browser_read_chat" | "browser_say" | "browser_get_flow"
+            | "browser_downloads" | "browser_add_asset" => String::new(),
+            "browser_state" if args.action != "load" => String::new(),
+            _ => {
+                let request = if args.tab_id.is_empty() {
+                    SeatTab::Current
+                } else {
+                    SeatTab::Explicit(&args.tab_id)
+                };
+                match root.hub.seat_tab(&root.b, &seat, request).await {
+                    Ok(id) => id,
+                    Err(e) => return error_result(e),
+                }
+            }
+        };
         root.hub.agent_as(&seat);
-        let a = root.worker_or_self(&who, &args.tab_id);
+        let a = root.worker_or_self(&who, &tab_id);
         let me = cmp_or(&who, "default");
         match name {
             "browser_lock_tab" => {
                 let ttl = Duration::from_secs_f64(args.time.clamp(5.0, 120.0));
-                if let Err(e) = a.b.claim_tab(&args.tab_id, &me, ttl).await {
+                if let Err(e) = a.b.claim_tab(&tab_id, &me, ttl).await {
                     return error_result(e);
                 }
                 return text_result(format!("Tab locked for {me} for {:.0}s. Other agents wait until you call browser_unlock_tab (or it expires).", ttl.as_secs_f64()));
             }
             "browser_unlock_tab" => {
-                a.b.release_tab(&args.tab_id, &me);
+                a.b.release_tab(&tab_id, &me);
                 return text_result("Tab unlocked.");
             }
             _ => {}
         }
         // Drop order: agent done, then the agent lock, then the gesture lock.
         let _gesture = if INPUT_TOOLS.contains(&name) {
-            match a.b.lock_gesture(&args.tab_id, &me).await {
+            match a.b.lock_gesture(&tab_id, &me).await {
                 // always gesture lock first, then the agent lock
                 Ok(g) => g,
                 Err(e) => return error_result(e),
@@ -589,23 +605,25 @@ impl McpServer {
             "browser_get_element" => try_text!(a.get_picked(&args.code).await),
             "browser_get_flow" => try_text!(a.get_flow(&args.flow_id).await),
             "browser_run_flow" => {
-                let (out, err) = match a
+                let (out, last_tab) = match a
                     .run_flow(
                         &args.flow_id,
                         args.repeat as i64,
                         &args.inputs,
                         args.skip_start,
+                        Some(&seat),
                     )
                     .await
                 {
-                    Ok(o) => (o, Ok(())),
-                    Err(e) => (String::new(), Err(e)),
+                    Ok(result) => result,
+                    Err(e) => return error_result(e),
                 };
                 let done = format!(
                     "Flow {} finished",
                     crate::tools::norm_flow_id(&args.flow_id)
                 );
-                Self::with_snapshot(a, &seat, &done, &out, err).await
+                let worker = a.on_tab(&last_tab);
+                Self::with_snapshot(&worker, &seat, &done, &out, Ok(())).await
             }
             "browser_hover" => {
                 let r = a.hover(&args.ref_, &args.element).await;
@@ -727,12 +745,18 @@ impl McpServer {
                         &args.url,
                         &args.tab_id,
                         args.background.unwrap_or(false),
+                        Some(&seat),
                     )
                     .await
                 {
                     Err(e) => error_result(e),
-                    Ok(out) if !out.is_empty() => text_result(out),
-                    Ok(_) => Self::with_snapshot(a, &seat, "Done", "", Ok(())).await,
+                    Ok((out, _)) if !out.is_empty() => text_result(out),
+                    Ok((_, id)) if args.action == "close" => {
+                        text_result(format!("Closed tab {id}."))
+                    }
+                    Ok((_, id)) => {
+                        Self::with_snapshot(&a.on_tab(&id), &seat, "Done", "", Ok(())).await
+                    }
                 }
             }
             "browser_console_messages" => try_text!(

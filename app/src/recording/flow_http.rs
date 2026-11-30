@@ -560,5 +560,7 @@ async fn run_flow_from_viewer(
         }
     }
     let _done = Done(a.hub.clone());
-    a.run_flow(id, repeat, inputs, false).await
+    a.run_flow(id, repeat, inputs, false, None)
+        .await
+        .map(|(log, _)| log)
 }

@@ -32,6 +32,7 @@ use crate::browser::{
     fix_mods, go_history, normalize_url, BResult, Browser, BrowserApi, Tab, INPUT_TIMEOUT,
     MOD_CTRL, MOD_META, MOD_SHIFT,
 };
+use crate::chat::{SeatRef, SeatTab};
 use crate::frames::{self, js_error, jsq, parse_frame_ref};
 use crate::{Client, Hub, HubHooks, HubState, Msg, User};
 
@@ -152,6 +153,10 @@ impl Agent {
             return self.clone();
         }
         self.worker(name, tab_id)
+    }
+
+    pub(crate) fn on_tab(&self, tab_id: &str) -> Arc<Agent> {
+        self.worker(&self.worker_id, tab_id)
     }
 
     pub fn new(hub: Arc<Hub>, b: Arc<Browser>, opt: AgentOptions) -> Arc<Agent> {
@@ -1965,8 +1970,10 @@ impl Agent {
         raw_url: &str,
         tab_id: &str,
         background: bool,
-    ) -> BResult<String> {
-        let (tabs, _, _, _) = self.b.state();
+        seat: Option<&SeatRef>,
+    ) -> BResult<(String, String)> {
+        let (tabs, active, _, _) = self.b.state();
+        let current = seat.map_or(active.clone(), |s| self.hub.seat_current_tab(s));
         let pick = |index: i64| -> BResult<crate::browser::TabInfo> {
             if !tab_id.is_empty() {
                 return tabs
@@ -1983,13 +1990,34 @@ impl Agent {
             }
             Ok(tabs[index as usize].clone())
         };
-        match action {
-            "" | "list" => return Ok(self.tab_list()),
+        let id = match action {
+            "" | "list" => return Ok((self.tab_list_at(&current), String::new())),
             "new" => {
                 let u = cmp_or(raw_url, &self.b.opt.start_url);
-                let (_, prior, _, _) = self.b.state();
                 self.announce("➕", &format!("Open a new tab: {u}"), None);
                 self.hub.agent_take()?;
+                if let Some(seat) = seat {
+                    let id = self
+                        .hub
+                        .seat_tab(&self.b, seat, SeatTab::New { background })
+                        .await?;
+                    if !background {
+                        self.b.activate_tab_cmd(&id);
+                    }
+                    let worker = self.on_tab(&id);
+                    if !normalize_url(&u).is_empty() {
+                        worker.navigate(&u).await.map_err(|e| format!(
+                            "Tab {id} opened, but navigation failed: {e}. Reuse or close that tab before retrying."
+                        ))?;
+                    }
+                    let note = if background {
+                        format!("Opened tab tabId={id}. Pass this tabId to use it without switching your current tab.\n\n{}", self.tab_list_at(&current))
+                    } else {
+                        String::new()
+                    };
+                    return Ok((note, id));
+                }
+                let prior = active;
                 let uu = u.clone();
                 let new_id = self
                     .b
@@ -2015,30 +2043,43 @@ impl Agent {
                 } else {
                     self.settle(Duration::from_secs(20)).await;
                 }
-                if background {
-                    return Ok(format!("Opened tab tabId={new_id}. Pass this tabId to every tool call of the sub-agent that owns it.\n\n{}", self.tab_list()));
-                }
+                new_id
             }
             "select" => {
                 let t = pick(index)?;
-                self.announce("🗂️", &format!("Switch to tab {}", quote(&t.title)), None);
                 self.hub.agent_take()?;
+                if let Some(seat) = seat {
+                    self.hub
+                        .seat_tab(&self.b, seat, SeatTab::Select(&t.id))
+                        .await?;
+                }
+                self.announce("🗂️", &format!("Switch to tab {}", quote(&t.title)), None);
                 self.b.activate_tab_cmd(&t.id);
-                self.settle(Duration::from_secs(2)).await;
+                self.on_tab(&t.id).settle(Duration::from_secs(2)).await;
+                t.id
             }
             "close" => {
                 if tab_id.is_empty() && index < 0 {
-                    // the current one
-                    let (_, active, _, _) = self.b.state();
-                    for (i, t) in tabs.iter().enumerate() {
-                        if t.id == active {
-                            index = i as i64;
-                        }
-                    }
+                    let current = if !self.tab_id.is_empty() {
+                        &self.tab_id
+                    } else if current.is_empty() {
+                        &active
+                    } else {
+                        &current
+                    };
+                    index = tabs
+                        .iter()
+                        .position(|t| &t.id == current)
+                        .map_or(-1, |i| i as i64);
                 }
                 let t = pick(index)?;
-                self.announce("✖️", &format!("Close tab {}", quote(&t.title)), None);
                 self.hub.agent_take()?;
+                if let Some(seat) = seat {
+                    self.hub
+                        .seat_tab(&self.b, seat, SeatTab::Explicit(&t.id))
+                        .await?;
+                }
+                self.announce("✖️", &format!("Close tab {}", quote(&t.title)), None);
                 let id = t.id.clone();
                 let _ = self
                     .b
@@ -2048,7 +2089,10 @@ impl Agent {
                     })
                     .await;
                 lock(&self.workers).retain(|k, _| !k.ends_with(&format!("@{}", t.id)));
-                self.settle(Duration::from_secs(2)).await;
+                if seat.is_none() {
+                    self.settle(Duration::from_secs(2)).await;
+                }
+                t.id
             }
             _ => {
                 return Err(format!(
@@ -2056,15 +2100,15 @@ impl Agent {
                     go_quote(action)
                 ))
             }
-        }
-        Ok(String::new())
+        };
+        Ok((String::new(), id))
     }
 
-    fn tab_list(&self) -> String {
-        let (tabs, active, _, _) = self.b.state();
+    fn tab_list_at(&self, current: &str) -> String {
+        let (tabs, _, _, _) = self.b.state();
         let mut s = format!("### Open tabs ({}/{})\n", tabs.len(), self.b.max_tabs());
         for (i, t) in tabs.iter().enumerate() {
-            let cur = if t.id == active { " (current)" } else { "" };
+            let cur = if t.id == current { " (current)" } else { "" };
             s.push_str(&format!(
                 "- {i}:{cur} [{}]({}) tabId={}\n",
                 t.title, t.url, t.id
@@ -2114,7 +2158,7 @@ impl Agent {
             }
         }
         if tabs.len() > 1 {
-            s.push_str(&self.tab_list());
+            s.push_str(&self.tab_list_at(&active));
         }
         let (prev, prev_key) = {
             let mut st = self.st();

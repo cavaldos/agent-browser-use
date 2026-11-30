@@ -73,7 +73,7 @@ https://github.com/user-attachments/assets/19edb4dd-3e3f-45e3-8809-b27a6c31be58
    - Viewer (watch the agent): **http://localhost:3000**
    - MCP endpoint (connect agents): **http://localhost:3000/mcp**
 
-Keep the server running while you use your agents.
+Keep the server running while you use your agents. Each MCP connection keeps its own current tab. If another agent already has the viewer's tab, the next agent starts in a new blank tab, up to the shared tab limit. Tabs use the same Chrome profile, so cookies and most website logins are shared. Disconnecting an agent releases its tabs without closing them.
 
 ### Run commands
 

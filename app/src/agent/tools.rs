@@ -755,13 +755,8 @@ impl Agent {
                 cur.matches('\n').count() + 1
             )),
         }
-        let (tabs, active, _, _) = self.b.state();
-        let mut key = String::new();
-        for t in &tabs {
-            if t.id == active {
-                key = format!("{} {}", t.id, t.url);
-            }
-        }
+        let (_, active, _, _) = self.b.state();
+        let key = format!("{} {url}", cmp_or(&self.tab_id, &active));
         let mut st = self.st();
         st.last = cur.clone();
         st.last_key = key; // the agent has now seen this page

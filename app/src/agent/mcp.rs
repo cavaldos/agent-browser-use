@@ -53,7 +53,8 @@ After an action, the result lists new console errors and failed requests ("Page 
 Files: browser_downloads waits for/reads downloaded files; browser_file_upload fills file inputs (from the upload folder only).
 Logins: browser_cookies, browser_storage and browser_state (save/load a whole session by name, or export/import sessions as a JSON file to move them between machines). browser_snapshot_diff shows what changed on the page. browser_emulate switches to a phone/tablet or changes locale, dark mode, location and network speed.
 People can chat with you from the viewer: when idle, call browser_read_chat (time: 60) to wait for messages written to you with @<your name> or @agent, and answer with browser_say.
-Multi-agent: to run sub-agents in parallel, call browser_tabs {action:"new", background:true, url} once per sub-agent and give each its tabId. A sub-agent passes tabId on every browser_* call; it then has its own cursor, refs and snapshots, and never touches other tabs. Calls on different tabs run concurrently, calls on the same tab run in order. Sub-agents may also share a tab: give each a distinct "agent" name; to run a multi-step sequence that depends on page state (pick a tool, then draw), wrap it in browser_lock_tab / browser_unlock_tab.
+Tabs: call browser_tabs {action:"list"} before opening a tab. Reuse an existing tab by passing its tabId to browser_navigate. Open a tab only if you need to keep the current page or work in parallel. Close tabs you opened as soon as you finish with them using browser_tabs {action:"close", tabId}; never close somebody else's tab to free a slot. If you hit the shared tab limit, reuse a tab or close one of your own instead of retrying. After a failed open, list tabs before retrying.
+Multi-agent: when a sub-agent needs a separate page, call browser_tabs {action:"new", background:true, url} and give it the tabId. A sub-agent passes tabId on every browser_* call; it then has its own cursor, refs and snapshots, and never touches other tabs. Calls on different tabs run concurrently, calls on the same tab run in order. Sub-agents may also share a tab: give each a distinct "agent" name; to run a multi-step sequence that depends on page state (pick a tool, then draw), wrap it in browser_lock_tab / browser_unlock_tab.
 Recorded flows: when a person's message contains an id like flow-3fa9c1 (often nothing else), it names a flow they recorded in the viewer. Look it up with browser_get_flow {flowId}, then do what they ask with it: replay it with browser_run_flow (repeat, inputs to change typed text), or follow its steps yourself to adapt them. With only the id and no other request, replay it once.
 If a tool says the agent is blocked, a person clicked "Block agent": wait, or ask them (browser_say) to click "Unblock"."#;
 
@@ -716,8 +717,8 @@ impl McpServer {
             "browser_evaluate" => try_text!(a.evaluate(&args.function, &args.ref_).await),
             "browser_tabs" => {
                 let index = args.index.map_or(-1, |i| i as i64);
-                if args.action == "select" && index < 0 {
-                    return error_result("index is required to select a tab");
+                if args.action == "select" && args.tab_id.is_empty() && index < 0 {
+                    return error_result("tabId or index is required to select a tab");
                 }
                 match a
                     .tabs(

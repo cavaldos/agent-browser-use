@@ -37,6 +37,7 @@
 #tablist { display: flex; align-items: flex-end; flex: 1 1 auto; min-width: 0; height: 100%; }
 .newtab { display: grid; place-items: center; width: 28px; height: 28px; margin: 0 0 4px 6px; flex-shrink: 0; border-radius: 99px; color: #a1a1aa; transition: background .15s, color .15s; }
 .newtab:hover { background: rgb(255 255 255 / .08); color: #fff; }
+.newtab:disabled { opacity: .45; cursor: not-allowed; }
 
 .tab {
   container-type: inline-size;

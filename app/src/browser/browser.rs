@@ -755,6 +755,7 @@ pub struct State {
     pub recovered: HashMap<String, Instant>,
     pub view: View,
     pub tabs: Vec<Arc<Tab>>,
+    max_tabs: i64,
     pub active: Option<Arc<Tab>>,
     /// latest frame packet of the active tab
     pub frame: Option<Bytes>,
@@ -782,8 +783,7 @@ pub struct Browser {
     jobs: Mutex<VecDeque<Job>>,
     wake: Notify,
 
-    /// createMu is held while we create a tab ourselves, so that the handler for
-    /// new targets can tell our tabs apart from tabs that a page opened.
+    /// Serializes tab admission through attachment and tracks targets already handled.
     create_mu: AsyncMutex<HashSet<String>>,
 
     mu: Mutex<State>,
@@ -805,6 +805,7 @@ impl Browser {
         ua: String,
         ua_meta: Option<UserAgentMetadata>,
     ) -> Arc<Browser> {
+        let max_tabs = opt.max_tabs.max(1); // the browser always keeps one tab
         let view = View {
             width: opt.width,
             height: opt.height,
@@ -825,6 +826,7 @@ impl Browser {
                 recovered: HashMap::new(),
                 view,
                 tabs: Vec::new(),
+                max_tabs,
                 active: None,
                 frame: None,
                 got_frame: false,
@@ -1000,7 +1002,7 @@ impl Browser {
                 golog(&format!("chrome: downloads: {e}"));
             }
         }
-        let (t, err) = self.open_tab(&self.opt.start_url).await;
+        let (t, err) = self.open_tab(&self.opt.start_url, None).await;
         if let Some(err) = err {
             if t.is_none() {
                 // no tab at all: Chrome is not usable
@@ -1124,7 +1126,7 @@ impl Browser {
         let last = self.st().tabs.len() == 1;
         let mut repl: Option<Arc<Tab>> = None;
         if reopen || last {
-            match self.create_tab().await {
+            match self.create_tab(Some(&t.id)).await {
                 Ok(r) => repl = Some(r),
                 Err(e) => golog(&format!("chrome: replacement tab: {e}")),
             }
@@ -1507,9 +1509,31 @@ fn merge_locked(jobs: &mut VecDeque<Job>, j: &Job) -> bool {
 // ---------- Tabs ----------
 
 impl Browser {
-    /// createTab opens a blank tab in the shared window.
-    pub(crate) async fn create_tab(self: &Arc<Self>) -> BResult<Arc<Tab>> {
+    pub fn max_tabs(&self) -> i64 {
+        self.st().max_tabs
+    }
+
+    /// Check under create_mu so no other tab can be admitted before this one attaches.
+    fn check_tab_limit(&self, replacing: Option<&str>) -> BResult<()> {
+        let st = self.st();
+        let used = st
+            .tabs
+            .iter()
+            .filter(|t| Some(t.id.as_str()) != replacing)
+            .count();
+        if used as i64 >= st.max_tabs {
+            return Err(format!(
+                "tab limit ({}) reached; reuse an existing tab or close a tab you opened",
+                st.max_tabs
+            ));
+        }
+        Ok(())
+    }
+
+    /// Opens a blank tab; internal replacement can reuse the outgoing tab's slot.
+    pub(crate) async fn create_tab(self: &Arc<Self>, replacing: Option<&str>) -> BResult<Arc<Tab>> {
         let mut known = self.create_mu.lock().await;
+        self.check_tab_limit(replacing)?;
         let mut nw = false;
         let mut res = self
             .root_call(
@@ -1537,14 +1561,18 @@ impl Browser {
         };
         let id = res["targetId"].as_str().unwrap_or_default().to_string();
         known.insert(id.clone());
+        let tab = self.attach(&id, "", false).await;
         drop(known);
-        self.attach(&id, "", false).await
+        tab
     }
 
-    /// openTab opens a tab, shows it and then loads the page, like Chrome's new tab button.
-    /// Like it can return both a tab and an error (the tab exists, the page was slow).
-    pub async fn open_tab(self: &Arc<Self>, raw_url: &str) -> (Option<Arc<Tab>>, Option<String>) {
-        let t = match self.create_tab().await {
+    /// Opens a tab, shows it and loads the page. Navigation may fail after the tab opens.
+    pub async fn open_tab(
+        self: &Arc<Self>,
+        raw_url: &str,
+        replacing: Option<&str>,
+    ) -> (Option<Arc<Tab>>, Option<String>) {
+        let t = match self.create_tab(replacing).await {
             Ok(t) => t,
             Err(e) => return (None, Some(e)),
         };
@@ -1581,8 +1609,15 @@ impl Browser {
             .await;
         let session = match attached {
             Ok(r) => r["sessionId"].as_str().unwrap_or_default().to_string(),
-            Err(CdpError::Timeout) => return Err("the tab did not respond".into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                chrome
+                    .conn
+                    .send_nowait("Target.closeTarget", json!({"targetId": id}));
+                return Err(match e {
+                    CdpError::Timeout => "the tab did not respond".into(),
+                    _ => e.to_string(),
+                });
+            }
         };
         let t = Arc::new(Tab::build(
             id,
@@ -1923,7 +1958,7 @@ impl Browser {
         };
 
         if last {
-            let _ = self.open_tab(&self.opt.start_url).await;
+            let _ = self.open_tab(&self.opt.start_url, Some(id)).await;
         }
 
         let next = {
@@ -2029,22 +2064,12 @@ impl Browser {
     /// adopt picks up a tab that a page opened (target=_blank link, window.open…).
     async fn adopt(self: Arc<Self>, info: Value) {
         let id = info["targetId"].as_str().unwrap_or_default().to_string();
-        {
-            let mut known = self.create_mu.lock().await;
-            if known.contains(&id) {
-                return;
-            }
-            known.insert(id.clone());
+        let mut known = self.create_mu.lock().await;
+        if !known.insert(id.clone()) {
+            return;
         }
-
-        let (full, background) = {
-            let st = self.st();
-            (
-                st.tabs.len() as i64 >= self.opt.max_tabs,
-                st.bg_until.is_some_and(|u| Instant::now() < u),
-            )
-        };
-        if full {
+        if let Err(e) = self.check_tab_limit(None) {
+            drop(known);
             let _ = self
                 .root_call(
                     "Target.closeTarget",
@@ -2052,12 +2077,14 @@ impl Browser {
                     Some(CMD_TIMEOUT),
                 )
                 .await;
-            self.hub
-                .system_chat("Tab limit reached — close a tab first");
+            self.hub.system_chat(&e);
             return;
         }
+        let background = self.st().bg_until.is_some_and(|u| Instant::now() < u);
         let opener = info["openerId"].as_str().unwrap_or_default().to_string();
-        let t = match self.attach(&id, &opener, true).await {
+        let attached = self.attach(&id, &opener, true).await;
+        drop(known);
+        let t = match attached {
             Ok(t) => t,
             Err(e) => {
                 golog(&format!("chrome: new tab: {e}"));
@@ -2482,7 +2509,7 @@ impl Browser {
             tokio::time::sleep(Duration::from_millis(40)).await;
             *lock(&b.notifying) = false;
             let (tabs, active, _, _) = b.state();
-            b.hub.broadcast_tabs(tabs, active);
+            b.hub.broadcast_tabs(tabs, active, b.max_tabs());
         });
     }
 
@@ -2521,17 +2548,27 @@ impl Browser {
     pub fn new_tab_cmd(&self, raw: &str) {
         let mut raw = raw.to_string();
         self.enqueue(move |b| async move {
-            let full = b.st().tabs.len() as i64 >= b.opt.max_tabs;
-            if full {
-                b.hub.system_chat("Tab limit reached — close a tab first");
-                return;
-            }
             if raw.is_empty() {
                 raw = b.opt.start_url.clone();
             }
-            if let (_, Some(e)) = b.open_tab(&raw).await {
+            if let (tab, Some(e)) = b.open_tab(&raw, None).await {
+                if tab.is_none() {
+                    b.hub.system_chat(&e);
+                }
                 golog(&format!("chrome: new tab: {e}"));
             }
+        });
+    }
+
+    pub fn set_max_tabs_cmd(&self, max_tabs: i64) {
+        if max_tabs < 1 {
+            return;
+        }
+        self.enqueue(move |b| async move {
+            let admission = b.create_mu.lock().await;
+            b.st().max_tabs = max_tabs;
+            drop(admission);
+            b.notify();
         });
     }
 
@@ -3107,6 +3144,8 @@ pub trait BrowserApi: Send + Sync {
     fn drop_file(&self, x: f64, y: f64, path: &str);
     fn paste_image(&self, mime: &str, name: &str, data: &[u8]);
     fn new_tab(&self, url: &str);
+    fn max_tabs(&self) -> i64;
+    fn set_max_tabs(&self, max_tabs: i64);
     fn close_tab(&self, id: &str);
     fn activate_tab(&self, id: &str);
     fn move_tab(&self, id: &str, index: i64);
@@ -3156,6 +3195,12 @@ impl BrowserApi for Browser {
     fn new_tab(&self, url: &str) {
         self.new_tab_cmd(url);
     }
+    fn max_tabs(&self) -> i64 {
+        Browser::max_tabs(self)
+    }
+    fn set_max_tabs(&self, max_tabs: i64) {
+        self.set_max_tabs_cmd(max_tabs);
+    }
     fn close_tab(&self, id: &str) {
         self.close_tab_cmd(id);
     }
@@ -3203,6 +3248,32 @@ impl BrowserApi for Browser {
 mod tests {
     use super::*;
     use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn tab_limit_updates_without_closing_existing_tabs() {
+        let b = Browser::for_test(vec![Tab::detached("one"), Tab::detached("two")]);
+        let queue = tokio::spawn(b.clone().run_queue());
+        b.set_max_tabs_cmd(3);
+        b.call(|b| async move { b.check_tab_limit(None) })
+            .await
+            .unwrap();
+
+        b.set_max_tabs_cmd(1);
+        b.set_max_tabs_cmd(0); // invalid runtime updates are ignored
+        b.call(|b| async move {
+            let (_, err) = b.open_tab("", None).await;
+            assert!(err.unwrap().starts_with("tab limit (1) reached"));
+            assert_eq!(b.st().tabs.len(), 2);
+            b.close_tab("two").await;
+            assert!(b.check_tab_limit(None).is_err());
+            assert!(b.check_tab_limit(Some("one")).is_ok());
+            assert!(b.check_tab_limit(Some("unknown")).is_err());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        queue.abort();
+    }
 
     /// browser_lane_test.rs: TestRunTabSerializesEachTabIndependently
     #[tokio::test(flavor = "multi_thread")]

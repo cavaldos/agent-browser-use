@@ -34,6 +34,12 @@ The client launches the program itself, so you don't have to start anything:
 
 If a server is already running on the port, `mcp` forwards to it, so every agent shares one browser.
 
+## Shared tab limit
+
+In the viewer, open **Chat & settings → Settings → Shared screen → Tab limit** and click **Apply**. Only the viewer in control can change the limit. Set it to `1` to use a single tab. Lowering the limit does not close open tabs; new tabs are blocked until the count drops below the limit. The server resets to `-max-tabs` (default `4`) when restarted.
+
+Agents should call `browser_tabs` with `{"action":"list"}`, pass an existing `tabId` to `browser_navigate`, and only open a new tab if they need a separate page. When done, close only the tabs they opened with `browser_tabs` and `{"action":"close","tabId":"…"}`.
+
 ## Password
 
 Start the server with a password to protect the viewer and `/mcp`:

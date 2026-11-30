@@ -210,7 +210,7 @@ fn specs(env: &dyn Fn(&str) -> Option<String>) -> Vec<Spec> {
         spec("width", Int, i(1280), "shared screen width"),
         spec("height", Int, i(720), "shared screen height"),
         spec("quality", Int, i(92), "image quality 10-100 (lower = less bandwidth)"),
-        spec("max-tabs", Int, i(12), "maximum number of open tabs"),
+        spec("max-tabs", Int, i(4), "maximum number of open tabs"),
         spec("start", Str, s("https://www.google.com"), "page for new tabs"),
         spec("home", Str, s(""), "one folder for everything the app stores: browser profile, downloads, uploads, states, flows, warp.json, log (empty = ~/.config/agent-browser-use; ~/.agent-browser-use for the mcp command)"),
         spec("profile", Str, s(""), "folder for the shared browser's cookies/logins (empty = \"chrome-profile\" inside the home folder)"),
@@ -712,6 +712,8 @@ pub struct Msg {
     pub blocked: Option<User>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<browser::TabInfo>,
+    #[serde(default, rename = "maxTabs", skip_serializing_if = "is_zero_i64")]
+    pub max_tabs: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1272,12 +1274,13 @@ impl Hub {
         self.lock().add_system_chat(text);
     }
 
-    pub fn broadcast_tabs(&self, tabs: Vec<browser::TabInfo>, active: String) {
+    pub fn broadcast_tabs(&self, tabs: Vec<browser::TabInfo>, active: String, max_tabs: i64) {
         self.lock().broadcast(
             &Msg {
                 type_: "tabs".into(),
                 tabs,
                 active,
+                max_tabs,
                 ..Default::default()
             },
             None,
@@ -1490,7 +1493,7 @@ impl Hub {
 
             "nav" | "back" | "forward" | "reload" | "stop" | "mouse" | "key" | "text"
             | "tab_new" | "tab_close" | "tab_activate" | "tab_move" | "tab_mute" | "view"
-            | "color_scheme" | "asset_drop" => {
+            | "tab_limit" | "color_scheme" | "asset_drop" => {
                 let Some(b) = self.browser() else {
                     return;
                 };
@@ -1548,6 +1551,7 @@ impl Hub {
                         }
                     }
                     "tab_new" => b.new_tab(&m.url),
+                    "tab_limit" => b.set_max_tabs(m.max_tabs),
                     "tab_close" => b.close_tab(&m.id),
                     "tab_activate" => b.activate_tab(&m.id),
                     "tab_move" => b.move_tab(&m.id, m.index),
@@ -1599,6 +1603,9 @@ impl Hub {
         {
             let mut st = self.lock();
             st.clients.push(c.clone());
+            if let Some(b) = self.browser() {
+                init.max_tabs = b.max_tabs();
+            }
             init.users = st.users();
             init.chat = st.chat.clone();
             init.agents = Some(st.seat_names());
@@ -2391,7 +2398,7 @@ mod tests {
         assert_eq!(c.port, 3000);
         assert_eq!(
             (c.width, c.height, c.quality, c.max_tabs),
-            (1280, 720, 92, 12)
+            (1280, 720, 92, 4)
         );
         assert_eq!(c.start, "https://www.google.com");
         assert_eq!(c.engine, "auto");

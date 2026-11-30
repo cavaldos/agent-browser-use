@@ -6,6 +6,7 @@
         "parity#<hex4>"
       ],
       "enabled": true,
+      "maxTabs": 4,
       "tabs": [
         {
           "id": "<tab-id>"

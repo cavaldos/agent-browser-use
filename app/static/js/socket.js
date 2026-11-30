@@ -57,7 +57,7 @@ function onMessage(m) {
       state.enabled = !!m.enabled;
       if (m.view) state.view = m.view;
       if (m.colorScheme !== undefined) state.colorScheme = m.colorScheme || "";
-      setTabs(m.tabs || [], m.active || "");
+      setTabs(m.tabs || [], m.active || "", m.maxTabs || 0);
       if (!state.enabled) $("#loading span").textContent = "The shared browser is disabled on this server";
       $("#messages").innerHTML = ""; lastGroup = null;
       (m.chat || []).forEach((c) => addChat(c, false));
@@ -97,7 +97,7 @@ function onMessage(m) {
       renderBlock();
       toast(state.blocked ? `${state.blocked.name} blocked the agent` : "The agent can take control again", state.blocked ? "lock" : "unlock");
       break;
-    case "tabs": setTabs(m.tabs || [], m.active || ""); break;
+    case "tabs": setTabs(m.tabs || [], m.active || "", m.maxTabs || 0); break;
     case "view": state.view = m.view; renderSettings(); layout(); break;
     case "color_scheme":
       state.colorScheme = m.colorScheme || "";

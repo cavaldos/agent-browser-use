@@ -695,7 +695,7 @@
         "title": "Evaluate JavaScript"
       },
       {
-        "description": "List, open, switch to or close tabs. Tabs that pages open (target=_blank links) become the current tab automatically. Every tab has a tabId.",
+        "description": "List tabs and the shared tab limit, switch tabs, or open and close tabs. List first and reuse a tab with browser_navigate and its tabId. Open only when needed; close tabs you opened using their tabId when done. New tabs are denied at the shared limit.",
         "inputSchema": {
           "properties": {
             "action": {
@@ -716,7 +716,7 @@
               "type": "boolean"
             },
             "index": {
-              "description": "Tab index for select/close (close defaults to the current tab)",
+              "description": "Tab index for select/close if tabId is not given (close defaults to the current tab)",
               "type": "number"
             },
             "tabId": {

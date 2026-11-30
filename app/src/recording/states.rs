@@ -881,13 +881,7 @@ impl Agent {
         }
         let tmp = self
             .b
-            .call(|b| async move {
-                let full = b.st().tabs.len() as i64 >= b.opt.max_tabs;
-                if full {
-                    return Err(format!("tab limit ({}) reached", b.opt.max_tabs));
-                }
-                b.create_tab().await
-            })
+            .call(|b| async move { b.create_tab(None).await })
             .await;
         let tmp = match tmp {
             Ok(t) => t,

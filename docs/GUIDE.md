@@ -172,7 +172,7 @@ Downloads go to `downloads/` and uploads are read from `uploads/` (both inside t
     ./agent-browser-use -width 1600 -height 900 # screen size
     ./agent-browser-use -quality 50             # lighter images for slow networks
     ./agent-browser-use -start https://duckduckgo.com   # page for new tabs
-    ./agent-browser-use -max-tabs 8             # cap open tabs (default 12)
+    ./agent-browser-use -max-tabs 8             # cap open tabs (default 4)
     ./agent-browser-use -no-audio               # don't capture sound
     ./agent-browser-use -no-mcp                 # turn off /mcp, use it only as a shared browser room
     ./agent-browser-use -mcp-remote             # allow other machines on the LAN to call /mcp

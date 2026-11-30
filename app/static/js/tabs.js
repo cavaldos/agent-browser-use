@@ -3,6 +3,7 @@
 // =====================================================================
 const tabEls = new Map();
 let dragId = null, dropIndex = 0, focusOmniOnNewTab = false;
+let tabLimit = 0;
 const activeTab = () => state.tabs.find((t) => t.id === state.active);
 function tabTitle(t) {
   if (!t) return "";
@@ -10,11 +11,17 @@ function tabTitle(t) {
   return t.title || t.url;
 }
 
-function setTabs(tabs, active) {
+function setTabs(tabs, active, maxTabs) {
+  if (maxTabs !== tabLimit) {
+    tabLimit = maxTabs;
+    $("#tabLimitForm").hidden = !tabLimit;
+    $("#maxTabs").value = tabLimit || "";
+  }
   const changedActive = active !== state.active;
   state.tabs = tabs;
   state.active = active;
   renderTabs();
+  renderTabLimit();
   window.dispatchEvent(new Event("active-tab-changed"));
   renderToolbar();
   if (changedActive && focusOmniOnNewTab) {
@@ -112,7 +119,25 @@ function closeTab(id) {
   tabEls.get(id)?.classList.add("closing");
   send({ type: "tab_close", id });
 }
+const atTabLimit = () => tabLimit > 0 && state.tabs.length >= tabLimit;
+const tabLimitMessage = "Tab limit reached — close a tab or use an existing one.";
+$("#tabLimitForm").onsubmit = (e) => {
+  e.preventDefault();
+  const input = $("#maxTabs");
+  if (!guard()) { input.value = tabLimit; return; }
+  send({ type: "tab_limit", maxTabs: input.valueAsNumber });
+};
+function renderTabLimit() {
+  const full = atTabLimit();
+  const btn = $("#newTabBtn");
+  btn.disabled = full;
+  btn.title = full ? tabLimitMessage : "New tab (Alt+T)";
+  const status = $("#tabLimitStatus");
+  const text = `${state.tabs.length} / ${tabLimit} tabs open`;
+  if (status.textContent !== text) status.textContent = text;
+}
 function newTab() {
+  if (atTabLimit()) { toast(tabLimitMessage, "lock"); return; }
   if (!guard()) return;
   focusOmniOnNewTab = true;
   send({ type: "tab_new" });

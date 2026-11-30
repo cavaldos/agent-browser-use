@@ -1968,6 +1968,13 @@ impl Agent {
     ) -> BResult<String> {
         let (tabs, _, _, _) = self.b.state();
         let pick = |index: i64| -> BResult<crate::browser::TabInfo> {
+            if !tab_id.is_empty() {
+                return tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .cloned()
+                    .ok_or_else(|| format!("tab not found: {tab_id}"));
+            }
             if index < 0 || index >= tabs.len() as i64 {
                 return Err(format!(
                     "no tab with index {index} (there are {} tabs, numbered from 0)",
@@ -1987,19 +1994,15 @@ impl Agent {
                 let new_id = self
                     .b
                     .call(move |b| async move {
-                        let full = b.st().tabs.len() as i64 >= b.opt.max_tabs;
-                        if full {
-                            return Err(format!(
-                                "tab limit ({}) reached, close a tab first",
-                                b.opt.max_tabs
-                            ));
-                        }
-                        let (t, err) = b.open_tab(&uu).await;
+                        let (t, err) = b.open_tab(&uu, None).await;
                         let id = t.map(|t| t.id.clone()).unwrap_or_default();
-                        if background && !prior.is_empty() {
+                        if background && !id.is_empty() && !prior.is_empty() {
                             b.activate_tab_cmd(&prior); // sub-agents work in their own tab; the viewer keeps its tab
                         }
                         match err {
+                            Some(e) if !id.is_empty() => Err(format!(
+                                "Tab {id} opened, but navigation failed: {e}. Reuse or close that tab before retrying."
+                            )),
                             Some(e) => Err(e),
                             None => Ok(id),
                         }
@@ -2017,11 +2020,6 @@ impl Agent {
                 }
             }
             "select" => {
-                if !tab_id.is_empty() {
-                    if let Some(i) = tabs.iter().position(|c| c.id == tab_id) {
-                        index = i as i64;
-                    }
-                }
                 let t = pick(index)?;
                 self.announce("🗂️", &format!("Switch to tab {}", quote(&t.title)), None);
                 self.hub.agent_take()?;
@@ -2029,12 +2027,7 @@ impl Agent {
                 self.settle(Duration::from_secs(2)).await;
             }
             "close" => {
-                if !tab_id.is_empty() {
-                    if let Some(i) = tabs.iter().position(|c| c.id == tab_id) {
-                        index = i as i64;
-                    }
-                }
-                if index < 0 {
+                if tab_id.is_empty() && index < 0 {
                     // the current one
                     let (_, active, _, _) = self.b.state();
                     for (i, t) in tabs.iter().enumerate() {
@@ -2069,7 +2062,7 @@ impl Agent {
 
     fn tab_list(&self) -> String {
         let (tabs, active, _, _) = self.b.state();
-        let mut s = String::from("### Open tabs\n");
+        let mut s = format!("### Open tabs ({}/{})\n", tabs.len(), self.b.max_tabs());
         for (i, t) in tabs.iter().enumerate() {
             let cur = if t.id == active { " (current)" } else { "" };
             s.push_str(&format!(

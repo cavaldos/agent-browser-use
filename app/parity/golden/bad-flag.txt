@@ -23,7 +23,7 @@ Flags:
   -home string
     	one folder for everything the app stores: browser profile, downloads, uploads, states, flows, warp.json, log (empty = "log" in the current folder; ~/.agent-browser-use for the mcp command)
   -max-tabs int
-    	maximum number of open tabs (default 12)
+    	maximum number of open tabs (default 4)
   -mcp-remote
     	allow /mcp from other machines (default: this machine only)
   -no-audio

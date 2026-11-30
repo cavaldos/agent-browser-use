@@ -114,7 +114,7 @@ From source, use `make`:
 | `-cdp-url` | none | Connect to an already running [Obscura](https://github.com/h4ckf0r0day/obscura) (`ws://127.0.0.1:9222`) instead of starting a browser |
 | `-width`, `-height` | `1280`, `720` | Shared screen size |
 | `-quality` | `92` | Image quality 10-100 (lower = less bandwidth) |
-| `-max-tabs` | `12` | Maximum open tabs |
+| `-max-tabs` | `4` | Startup tab limit (minimum 1). Change it live in **Settings → Shared screen → Tab limit**. |
 | `-start` | `https://www.google.com` | Page for new tabs |
 | `-agent-speed` | `0` | Agent cursor/typing pace: `0` instant, `1` normal, `2` slower |
 | `-agent-idle` | `15s` | Give control back after the agent is idle this long (`0` = never) |

@@ -22,6 +22,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::chromecmd::BrowserProcess;
+
 /// Why a command did not produce a result. `Display` keeps the wording that browser.rs matches on
 /// ("no browser is open", "already active").
 #[derive(Debug, Clone, PartialEq)]
@@ -444,14 +446,12 @@ impl Chrome {
     /// Close Chrome gracefully (Browser.close), then make sure it is gone.
     /// Callers bound it with their own timeout and call `kill` after.
     pub async fn close_gracefully(&self) {
-        let _ = self.conn.call(None, "Browser.close", json!({})).await;
-        let mut e = self.exited.clone();
-        flagged(&mut e).await;
-    }
-
-    /// the process has exited
-    pub fn exited(&self) -> bool {
-        *self.exited.borrow()
+        if self.pid.is_some() {
+            let _ = self.conn.call(None, "Browser.close", json!({})).await;
+        } else {
+            self.kill(); // Only disconnect from an externally owned browser.
+        }
+        self.wait_exit().await;
     }
 
     pub async fn wait_exit(&self) {
@@ -543,9 +543,7 @@ async fn launch_inner(
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    crate::chromecmd::chrome_cmd_options(&mut cmd);
+        .stderr(std::process::Stdio::null());
     {
         use std::os::fd::AsRawFd;
         let (cr, cw) = (child_r.as_raw_fd(), child_w.as_raw_fd());
@@ -559,14 +557,14 @@ async fn launch_inner(
             });
         }
     }
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let child = BrowserProcess::spawn(&mut cmd).map_err(|e| e.to_string())?;
     drop(child_r);
     drop(child_w);
 
     let w = pipe::Sender::from_owned_fd(cmd_w).map_err(|e| e.to_string())?;
     let r = pipe::Receiver::from_owned_fd(resp_r).map_err(|e| e.to_string())?;
     let conn = Conn::over_pipe(r, w);
-    Ok(supervise(conn, child, temp_dir))
+    Ok(supervise(conn, Some(child), temp_dir, false))
 }
 
 #[cfg(not(unix))]
@@ -583,11 +581,9 @@ async fn launch_inner(
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    crate::chromecmd::chrome_cmd_options(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let stderr = child.stderr.take().ok_or("no stderr")?;
+        .stderr(std::process::Stdio::piped());
+    let mut child = BrowserProcess::spawn(&mut cmd).map_err(|e| e.to_string())?;
+    let stderr = child.child.stderr.take().ok_or("no stderr")?;
     let mut lines = BufReader::new(stderr).lines();
     let url = tokio::time::timeout(Duration::from_secs(20), async {
         let mut seen = String::new();
@@ -606,23 +602,32 @@ async fn launch_inner(
     .map_err(|_| "websocket url timeout reached".to_string())??;
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     let conn = Conn::over_ws(&url).await?;
-    Ok(supervise(conn, child, temp_dir))
+    Ok(supervise(conn, Some(child), temp_dir, false))
 }
 
-/// One task owns the process: it reports the exit, kills on request and removes a throwaway profile.
+/// One task owns the local browser's process group, or only the CDP connection for a remote browser.
 fn supervise(
     conn: Arc<Conn>,
-    mut child: tokio::process::Child,
+    child: Option<BrowserProcess>,
     temp_dir: Option<std::path::PathBuf>,
+    obscura: bool,
 ) -> Arc<Chrome> {
-    let pid = child.id();
+    let pid = child.as_ref().and_then(|p| p.child.id());
     let (exited_tx, exited) = watch::channel(false);
     let (kill, mut kill_rx) = mpsc::unbounded_channel::<()>();
     let c2 = conn.clone();
     tokio::spawn(async move {
-        tokio::select! {
-            _ = child.wait() => {}
-            _ = kill_rx.recv() => { let _ = child.kill().await; }
+        if let Some(mut child) = child {
+            tokio::select! {
+                _ = child.child.wait() => {}
+                _ = kill_rx.recv() => child.kill().await,
+            }
+        } else {
+            let mut closed = c2.closed.subscribe();
+            tokio::select! {
+                _ = flagged(&mut closed) => {}
+                _ = kill_rx.recv() => {}
+            }
         }
         exited_tx.send_replace(true);
         c2.close();
@@ -640,7 +645,7 @@ fn supervise(
         conn,
         exited,
         kill,
-        obscura: false,
+        obscura,
         pid,
     })
 }
@@ -679,7 +684,7 @@ async fn launch_obscura(spec: &LaunchSpec) -> Result<Arc<Chrome>, String> {
             .await
             .map_err(|e| format!("could not reach Obscura at {}: {e}", spec.cdp_url))?;
         let conn = Conn::over_ws_with(&ws, OBSCURA_UNSUPPORTED).await?;
-        return Ok(supervise_obscura(conn, None));
+        return Ok(supervise(conn, None, None, true));
     }
     // a free local port: Obscura has no "pick one" mode
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -695,10 +700,8 @@ async fn launch_obscura(spec: &LaunchSpec) -> Result<Arc<Chrome>, String> {
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    crate::chromecmd::chrome_cmd_options(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| {
+        .stderr(std::process::Stdio::null());
+    let mut child = BrowserProcess::spawn(&mut cmd).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("{}: {e}", crate::engine::OBSCURA_INSTALL)
         } else {
@@ -708,14 +711,14 @@ async fn launch_obscura(spec: &LaunchSpec) -> Result<Arc<Chrome>, String> {
     let base = format!("http://127.0.0.1:{port}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let ws = loop {
-        if let Ok(Some(st)) = child.try_wait() {
+        if let Ok(Some(st)) = child.child.try_wait() {
             return Err(format!("obscura exited before it was ready ({st})"));
         }
         match discover_ws_url(&base).await {
             Ok(u) => break u,
             Err(e) => {
                 if tokio::time::Instant::now() >= deadline {
-                    let _ = child.kill().await;
+                    child.kill().await;
                     return Err(format!("obscura did not come up on port {port}: {e}"));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -723,46 +726,12 @@ async fn launch_obscura(spec: &LaunchSpec) -> Result<Arc<Chrome>, String> {
         }
     };
     match Conn::over_ws_with(&ws, OBSCURA_UNSUPPORTED).await {
-        Ok(conn) => Ok(supervise_obscura(conn, Some(child))),
+        Ok(conn) => Ok(supervise(conn, Some(child), None, true)),
         Err(e) => {
-            let _ = child.kill().await;
+            child.kill().await;
             Err(e)
         }
     }
-}
-
-/// Like `supervise` for Obscura; without a process (`-cdp-url`) killing only drops the connection.
-fn supervise_obscura(conn: Arc<Conn>, child: Option<tokio::process::Child>) -> Arc<Chrome> {
-    let pid = child.as_ref().and_then(|c| c.id());
-    let (exited_tx, exited) = watch::channel(false);
-    let (kill, mut kill_rx) = mpsc::unbounded_channel::<()>();
-    let c2 = conn.clone();
-    tokio::spawn(async move {
-        match child {
-            Some(mut child) => {
-                tokio::select! {
-                    _ = child.wait() => {}
-                    _ = kill_rx.recv() => { let _ = child.kill().await; }
-                }
-            }
-            None => {
-                let mut closed = c2.closed.subscribe();
-                tokio::select! {
-                    _ = flagged(&mut closed) => {}
-                    _ = kill_rx.recv() => {}
-                }
-            }
-        }
-        exited_tx.send_replace(true);
-        c2.close();
-    });
-    Arc::new(Chrome {
-        conn,
-        exited,
-        kill,
-        obscura: true,
-        pid,
-    })
 }
 
 #[cfg(test)]
@@ -868,6 +837,44 @@ mod tests {
         assert!(discover_ws_url("http://127.0.0.1:1").await.is_err());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn supervisor_kills_descendants_when_forced_or_when_browser_exits() {
+        use tokio::io::AsyncReadExt;
+
+        let url = serve_ws().await;
+        for forced in [false, true] {
+            let mut cmd = tokio::process::Command::new("sh");
+            // The child inherits stdout, keeping it open even after the leader exits.
+            let script = if forced {
+                "sleep 30 & echo ready; wait"
+            } else {
+                "sleep 30 & echo ready; exit"
+            };
+            cmd.args(["-c", script])
+                .stdout(std::process::Stdio::piped());
+            let mut child = BrowserProcess::spawn(&mut cmd).unwrap();
+            let mut out = BufReader::new(child.child.stdout.take().unwrap());
+            let mut ready = String::new();
+            tokio::time::timeout(Duration::from_secs(2), out.read_line(&mut ready))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ready.trim(), "ready");
+            let conn = Conn::over_ws(&url).await.unwrap();
+            let chrome = supervise(conn, Some(child), None, false);
+            if forced {
+                chrome.kill();
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                chrome.wait_exit().await;
+                assert_eq!(out.read(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("a browser descendant is still holding stdout open");
+        }
+    }
+
     #[tokio::test]
     async fn cdp_url_launch_without_a_process() {
         let url = serve_ws().await;
@@ -881,8 +888,7 @@ mod tests {
         .await
         .unwrap();
         assert!(c.obscura && !c.is_dead());
-        c.kill();
-        tokio::time::timeout(Duration::from_secs(2), c.wait_exit())
+        tokio::time::timeout(Duration::from_secs(2), c.close_gracefully())
             .await
             .unwrap();
         assert!(c.is_dead());

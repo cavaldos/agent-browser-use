@@ -223,13 +223,24 @@ pub struct Tunnel {
     child: Option<Child>,
 }
 
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        // Startup can be cancelled while cloudflared is still connecting.
+        self.stop_child();
+    }
+}
+
 impl Tunnel {
-    /// tunnel.rs: `Close`. Stops cloudflared and deletes the tunnel from the backend.
-    pub async fn close(&mut self) {
+    fn stop_child(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    /// tunnel.rs: `Close`. Stops cloudflared and deletes the tunnel from the backend.
+    pub async fn close(&mut self) {
+        self.stop_child();
         if !self.tunnel_id.is_empty() {
             let _ = tunnel_request(
                 Method::DELETE,

@@ -1,15 +1,54 @@
-//! chrome_cmd_options: the process settings applied on Linux, which replace the defaults:
-//! when this program dies, Chrome dies with it (Pdeathsig SIGKILL, unless LAMBDA_TASK_ROOT is set).
-//! On other platforms there are no extra settings.
-//!
-//! (chromecmd_linux.rs and chromecmd_other.rs, as two `cfg` blocks.)
-//!
-//! Pdeathsig fires when the *thread* that forked the child exits, not the process (the process is started
-//! on a thread that lives for the whole run). Here Chrome is always spawned from the main thread or a
-//! tokio worker thread, and both live as long as the runtime, i.e. as long as this program.
+//! Own the local browser and its Unix process group, not other Chrome instances.
 
+use tokio::process::{Child, Command};
+
+pub struct BrowserProcess {
+    pub child: Child,
+    #[cfg(unix)]
+    group: Option<nix::unistd::Pid>,
+}
+
+impl BrowserProcess {
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        cmd.kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        parent_death_signal(cmd);
+        let child = cmd.spawn()?;
+        Ok(Self {
+            #[cfg(unix)]
+            group: child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32)),
+            child,
+        })
+    }
+
+    pub async fn kill(&mut self) {
+        #[cfg(unix)]
+        self.kill_group();
+        let _ = self.child.kill().await;
+    }
+
+    #[cfg(unix)]
+    fn kill_group(&mut self) {
+        use nix::sys::signal::{killpg, Signal};
+        if let Some(group) = self.group.take() {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        // Reaping the browser leader (or cancelling launch) can leave descendants behind.
+        self.kill_group();
+    }
+}
+
+// Linux's parent-death signal protects the browser leader, not its descendants.
 #[cfg(target_os = "linux")]
-pub fn chrome_cmd_options(cmd: &mut tokio::process::Command) {
+fn parent_death_signal(cmd: &mut Command) {
     if std::env::var_os("LAMBDA_TASK_ROOT").is_some() {
         return;
     }
@@ -23,6 +62,3 @@ pub fn chrome_cmd_options(cmd: &mut tokio::process::Command) {
         });
     }
 }
-
-#[cfg(not(target_os = "linux"))]
-pub fn chrome_cmd_options(_cmd: &mut tokio::process::Command) {}

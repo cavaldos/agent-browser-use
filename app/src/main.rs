@@ -2030,7 +2030,13 @@ fn main() -> ExitCode {
         return ExitCode::from(code as u8);
     }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(run(parsed))
+    let stdio = parsed.stdio;
+    let code = rt.block_on(run(parsed));
+    if stdio {
+        // A signal can stop MCP while Tokio's blocking stdin read is still pending.
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    }
+    code
 }
 
 fn install_extension(cfg: &Config) -> Result<(), String> {
@@ -2077,6 +2083,8 @@ fn fatal(msg: &str) -> ExitCode {
 }
 
 async fn run(parsed: Parsed) -> ExitCode {
+    let shutdown = wait_for_signal();
+    tokio::pin!(shutdown);
     let Parsed {
         stdio, config: cfg, ..
     } = parsed;
@@ -2129,7 +2137,11 @@ async fn run(parsed: Parsed) -> ExitCode {
                 }
                 if ok {
                     // another copy already runs the browser: use it
-                    mcp::proxy_stdio(&format!("{local}/mcp")).await;
+                    let endpoint = format!("{local}/mcp");
+                    tokio::select! {
+                        _ = mcp::proxy_stdio(&endpoint) => {}
+                        _ = &mut shutdown => {}
+                    }
                     return ExitCode::SUCCESS;
                 }
                 if need_auth {
@@ -2194,7 +2206,12 @@ async fn run(parsed: Parsed) -> ExitCode {
                 Arc::new(flow::FlowHooks),
             ]))),
         };
-        match browser::start_browser(hub.clone(), bo).await {
+        let started = tokio::select! {
+            biased;
+            _ = &mut shutdown => return ExitCode::SUCCESS,
+            started = browser::start_browser(hub.clone(), bo) => started,
+        };
+        match started {
             Ok(b) => {
                 share_hooks.attach(&b);
                 flow::attach(&hub, &b);
@@ -2260,10 +2277,16 @@ async fn run(parsed: Parsed) -> ExitCode {
     }
     if cfg.tunnel {
         out("Opening public tunnel...\n");
-        if let Err(e) = tm.start(&cfg.subdomain).await {
-            out(&format!(
-                "Tunnel failed: {e}\n(the app keeps running locally)\n"
-            ));
+        tokio::select! {
+            _ = &mut shutdown => {
+                if let Some(b) = &shared_browser {
+                    b.close().await;
+                }
+                return ExitCode::SUCCESS;
+            }
+            started = tm.start(&cfg.subdomain) => if let Err(e) = started {
+                out(&format!("Tunnel failed: {e}\n(the app keeps running locally)\n"));
+            }
         }
     }
 
@@ -2286,13 +2309,6 @@ async fn run(parsed: Parsed) -> ExitCode {
             ));
         }
     }
-    {
-        let quit = quit.clone();
-        tokio::spawn(async move {
-            wait_for_signal().await;
-            quit.notify_one();
-        });
-    }
     if stdio {
         // the MCP client closed stdin: it is done with us
         let quit = quit.clone();
@@ -2302,11 +2318,14 @@ async fn run(parsed: Parsed) -> ExitCode {
             quit.notify_one();
         });
     }
-    quit.notified().await;
-    tm.stop().await;
-    if let Some(b) = hub.browser() {
-        b.close();
+    tokio::select! {
+        _ = quit.notified() => {}
+        _ = &mut shutdown => {}
     }
+    if let Some(b) = &shared_browser {
+        b.close().await;
+    }
+    tm.stop().await;
     ExitCode::SUCCESS
 }
 
@@ -2363,19 +2382,24 @@ async fn serve(ln: tokio::net::TcpListener, router: Router) {
     }
 }
 
-/// `signal.Notify(sig, os.Interrupt, syscall.SIGTERM)`
-async fn wait_for_signal() {
+// Register handlers before starting a browser so startup can be cancelled too.
+fn wait_for_signal() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
+        let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
         let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+        let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");
+        async move {
+            tokio::select! {
+                _ = int.recv() => {}
+                _ = term.recv() => {}
+                _ = hup.recv() => {}
+            }
         }
     }
     #[cfg(not(unix))]
-    {
+    async {
         let _ = tokio::signal::ctrl_c().await;
     }
 }

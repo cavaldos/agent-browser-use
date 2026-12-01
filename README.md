@@ -131,6 +131,8 @@ From source, use `make`:
 
 Run `agent-browser-use -h` for the full list. Set `AGENT_BROWSER_USE_NO_MENU=1` to run in the foreground instead of the terminal menu.
 
+On Linux and macOS, stop it with **Terminate** in the menu, `Ctrl+C`, or `kill -TERM <pid>`. The app gives its local browser time to save its profile, then force-stops any processes left in that browser's process group. It does not stop other browser instances or a browser supplied with `-cdp-url`. Avoid `kill -9` on the app itself, since it bypasses shutdown.
+
 ### Chrome Web Store extensions
 
 **From the local viewer on macOS:** With Google Chrome as the shared browser, open `http://localhost:3000` (or your configured port) and paste a Chrome Web Store listing link into the viewer's address bar. Press Enter to open the install dialog. If the listing is already open in a regular viewer tab, choose **Install in viewer** under the address bar. You can also use the puzzle-piece button beside the address bar to enter a link or ID. Click **Open Chrome Web Store** to start the session. Click **Add to Chrome** in the preview and review the real Chrome permission dialog there. Choose **Return and enable extensions** after installing to keep extensions enabled for that profile. No CLI flags are needed.

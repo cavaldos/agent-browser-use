@@ -965,7 +965,14 @@ impl Browser {
                 }
             };
 
-        self.st().chrome = Some(chrome.clone());
+        {
+            let mut st = self.st();
+            if st.closed {
+                chrome.kill();
+                return Err("the browser is shutting down".into());
+            }
+            st.chrome = Some(chrome.clone());
+        }
         let first_blank = first;
         self.create_mu.lock().await.clear();
         self.create_mu.lock().await.insert(first_blank.clone());
@@ -1457,26 +1464,20 @@ impl Browser {
         });
     }
 
-    /// Close shuts Chrome down, so no process is left behind when we exit. Blocks up to 3 s (the hub calls
-    /// it on the way out): Browser.close is sent without waiting, then the process gets the same grace
-    /// period before it is killed.
-    pub fn close_now(&self) {
+    /// Give the browser time to save its profile, then force the remaining processes to exit.
+    pub async fn close(&self) {
         let root = {
             let mut st = self.st();
             st.closed = true;
-            st.chrome.clone()
+            st.chrome.take()
         };
         let Some(root) = root else { return };
-        root.conn.send_nowait("Browser.close", json!({}));
-        let end = Instant::now() + Duration::from_secs(3);
-        while !root.is_dead() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        root.kill();
-        // let the supervisor finish the kill before the process exits
-        let end = Instant::now() + Duration::from_millis(500);
-        while !root.exited() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(10));
+        if tokio::time::timeout(Duration::from_secs(3), root.close_gracefully())
+            .await
+            .is_err()
+        {
+            root.kill();
+            let _ = tokio::time::timeout(Duration::from_millis(500), root.wait_exit()).await;
         }
     }
 }
@@ -3157,8 +3158,6 @@ pub trait BrowserApi: Send + Sync {
     fn page_of(&self) -> (String, String);
     /// `releaseOwner(handle)`: drop the tab locks of a coding agent that left.
     fn release_owner(&self, handle: &str);
-    /// `Close`: close Chrome on the way out.
-    fn close(&self);
 }
 
 impl BrowserApi for Browser {
@@ -3238,9 +3237,6 @@ impl BrowserApi for Browser {
     }
     fn release_owner(&self, handle: &str) {
         Browser::release_owner(self, handle);
-    }
-    fn close(&self) {
-        self.close_now();
     }
 }
 

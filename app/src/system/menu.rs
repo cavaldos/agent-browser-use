@@ -166,7 +166,9 @@ impl Supervisor {
             return;
         };
         let pid = h.pid as i32;
-        terminate_process(pid);
+        if !h.exited.load(Ordering::SeqCst) {
+            terminate_process(pid);
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !h.exited.load(Ordering::SeqCst) {
             if Instant::now() >= deadline {
@@ -192,27 +194,30 @@ impl Supervisor {
         self.child.as_ref().is_some_and(|c| c.gen == gen)
     }
 
-    /// `wait_ready`: print the child's startup output once it is serving (and the tunnel is
-    /// up, if asked). Returns false if the child exited first.
-    fn wait_ready(&self, want_tunnel: bool) -> bool {
+    /// Print the child's startup output once it is serving, or return the menu's exit code.
+    fn wait_ready(&mut self, want_tunnel: bool, quitting: &AtomicBool) -> Result<(), i32> {
         for _ in 0..240 {
+            if quitting.load(Ordering::SeqCst) {
+                self.stop();
+                return Err(0);
+            }
             let txt = read_log(&self.log);
             if self.exited() {
                 say(&txt);
                 println!("The app exited.");
-                return false;
+                return Err(1);
             }
             if txt.contains("is running")
                 && (!want_tunnel || txt.contains("Public URL") || txt.contains("Tunnel failed"))
             {
                 say(&txt);
                 println!();
-                return true;
+                return Ok(());
             }
             thread::sleep(Duration::from_millis(250));
         }
         say(&read_log(&self.log));
-        true
+        Ok(())
     }
 }
 
@@ -317,24 +322,19 @@ fn read_log(path: &Path) -> String {
 
 /// Forward OS signals into the event channel (`signal.Notify`). Uses signal-hook's flag API,
 /// which works on every platform; a small poller turns the flags into events.
-fn forward_signals(tx: Sender<Event>, sigs: &[i32]) {
-    let flags: Vec<Arc<AtomicBool>> = sigs
-        .iter()
-        .filter_map(|&sig| {
-            let flag = Arc::new(AtomicBool::new(false));
-            signal_hook::flag::register(sig, flag.clone())
-                .ok()
-                .map(|_| flag)
-        })
-        .collect();
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(50));
-        for flag in &flags {
-            if flag.swap(false, Ordering::SeqCst) && tx.send(Event::Signal).is_err() {
-                return;
-            }
+fn forward_signals(tx: Sender<Event>, sigs: &[i32]) -> Arc<AtomicBool> {
+    let quitting = Arc::new(AtomicBool::new(false));
+    for &sig in sigs {
+        let _ = signal_hook::flag::register(sig, quitting.clone());
+    }
+    let flag = quitting.clone();
+    thread::spawn(move || {
+        while !flag.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(50));
         }
+        let _ = tx.send(Event::Signal);
     });
+    quitting
 }
 
 /// Restores the terminal (echo, canonical mode, cursor) when dropped. Calls `restore` on
@@ -368,19 +368,23 @@ pub fn run_menu(args: &[String], port: u16, want_tunnel: bool, dir: &Path) -> i3
         gen: 0,
         events: tx.clone(),
     };
+    #[cfg(unix)]
+    let quitting = forward_signals(tx.clone(), &[SIGINT, SIGTERM, SIGHUP]);
+    #[cfg(not(unix))]
+    let quitting = forward_signals(tx.clone(), &[SIGINT, SIGTERM]);
+
     s.stop_previous();
     if let Err(e) = s.start() {
         eprintln!("Could not start: {e}");
         return 1;
     }
-    if !s.wait_ready(want_tunnel) {
-        return 1;
+    if let Err(code) = s.wait_ready(want_tunnel, &quitting) {
+        return code;
     }
 
     let saved = stty(&["-g"]);
     if saved.is_empty() {
         // No usable terminal control (e.g. Windows): just stay in the foreground.
-        forward_signals(tx.clone(), &[SIGINT, SIGTERM]);
         loop {
             match rx.recv() {
                 Ok(Event::Signal) => break,
@@ -406,11 +410,6 @@ pub fn run_menu(args: &[String], port: u16, want_tunnel: bool, dir: &Path) -> i3
             }
         }
     });
-    #[cfg(unix)]
-    forward_signals(tx.clone(), &[SIGINT, SIGTERM, SIGHUP]);
-    #[cfg(not(unix))]
-    forward_signals(tx.clone(), &[SIGINT, SIGTERM]);
-
     let mut sel = 0usize;
     let mut redraw = false;
     loop {
@@ -453,9 +452,9 @@ pub fn run_menu(args: &[String], port: u16, want_tunnel: bool, dir: &Path) -> i3
                             eprintln!("Could not start: {e}");
                             return 1;
                         }
-                        if !s.wait_ready(want_tunnel) {
+                        if let Err(code) = s.wait_ready(want_tunnel, &quitting) {
                             term.restore();
-                            return 1;
+                            return code;
                         }
                         redraw = false;
                     }

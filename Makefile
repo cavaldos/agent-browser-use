@@ -1,6 +1,6 @@
 IMAGE ?= agent-browser-use
 NAME  ?= agent-browser-use
-PORT  ?= 3000
+PORT  ?= 8080
 HOST  ?= 127.0.0.1
 ARGS  ?=
 BINDIR ?= $(HOME)/.local/bin

@@ -201,8 +201,8 @@ fn specs(env: &dyn Fn(&str) -> Option<String>) -> Vec<Spec> {
     let i = Val::Int;
     let b = Val::Bool;
     vec![
-        spec("port", Int, i(3000), "HTTP port"),
-        alias("p", "port", Int, i(3000), "HTTP port (short for -port)"),
+        spec("port", Int, i(8080), "HTTP port"),
+        alias("p", "port", Int, i(8080), "HTTP port (short for -port)"),
         spec("pw", Str, s(""), "password needed to open the web UI and use /mcp (empty = no password)"),
         spec("data", Str, s(""), "file to keep the chat history in across restarts (empty = memory only)"),
         spec("no-browser", Bool, b(false), "disable the shared browser"),
@@ -2421,7 +2421,7 @@ mod tests {
     #[test]
     fn defaults() {
         let c = parse(&[]).unwrap().config;
-        assert_eq!(c.port, 3000);
+        assert_eq!(c.port, 8080);
         assert_eq!(
             (c.width, c.height, c.quality, c.max_tabs),
             (1280, 720, 92, 4)
@@ -2581,10 +2581,10 @@ mod tests {
         ));
         assert!(u.contains("\nFlags:\n  -agent-idle duration\n    \tgive control back"));
         assert!(u.contains("(0 = never) (default 15s)"));
-        assert!(u.contains("\n  -p int\n    \tHTTP port (short for -port) (default 3000)\n"));
+        assert!(u.contains("\n  -p int\n    \tHTTP port (short for -port) (default 8080)\n"));
         assert!(u.contains("\n  -v\tprint the version and exit (short for -version)\n"));
         assert!(u.contains("\n  -open\n    \topen the web UI in your browser when the agent starts and nobody is watching (default true)\n"));
-        assert!(u.contains("\n  -port int\n    \tHTTP port (default 3000)\n"));
+        assert!(u.contains("\n  -port int\n    \tHTTP port (default 8080)\n"));
         assert!(u.contains("(default \"https://www.google.com\")"));
         // sorted by name, like flag.PrintDefaults
         let names: Vec<&str> = u

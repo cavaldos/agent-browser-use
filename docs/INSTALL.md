@@ -13,7 +13,7 @@ make docker-stop     # stop
 ## From source (Rust stable (rustup) and Chrome/Chromium)
 
 ```sh
-make run             # starts the server on port 3000
+make run             # starts the server on port 8080
 make build           # builds bin/agent-browser-use
 make install         # copies it to ~/.local/bin (BINDIR=~/bin to change)
 ```
@@ -25,11 +25,11 @@ Pin a release version: `curl -fsSL .../scripts/install.sh | sh -s -- v1.2.3`
 ## Options
 
 ```sh
-./run -p 8080 -pw mysecret            # run from source with any flags (make can't take -p itself)
-make run p=8080                       # another port (then use http://localhost:8080/mcp)
+./run -p 3000 -pw mysecret            # run from source with any flags (make can't take -p itself)
+make run p=3000                       # another port (then use http://localhost:3000/mcp)
 make run pw=mysecret                  # require a password for the web UI and /mcp
 make run engine=brave                 # pick the browser: chromium, chrome, edge, brave, vivaldi, headless-shell
-make run -- -p 8080 -pw mysecret      # or pass any app flags after --
+make run -- -p 3000 -pw mysecret      # or pass any app flags after --
 make run -- -agent-speed 1            # slow the agent's cursor and typing so people can follow
 make run -- -mcp-remote               # allow other machines on your LAN to call /mcp
 make run -- -no-mcp                   # disable /mcp, use only as a shared browser room

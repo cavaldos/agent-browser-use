@@ -7,7 +7,7 @@ Agent Browser Use speaks [MCP](https://modelcontextprotocol.io). Any client that
 Start the server, then point the client at its `/mcp` address:
 
 ```sh
-./agent-browser-use            # viewer: http://localhost:3000, MCP: http://localhost:3000/mcp
+./agent-browser-use            # viewer: http://localhost:8080, MCP: http://localhost:8080/mcp
 ```
 
 A typical client config looks like this (the exact field names differ a little per client):
@@ -15,7 +15,7 @@ A typical client config looks like this (the exact field names differ a little p
 ```json
 {
   "mcpServers": {
-    "agent-browser": { "url": "http://localhost:3000/mcp" }
+    "agent-browser": { "url": "http://localhost:8080/mcp" }
   }
 }
 ```
@@ -59,7 +59,7 @@ Then give the same password to the client:
 {
   "mcpServers": {
     "agent-browser": {
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }

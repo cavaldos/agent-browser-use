@@ -1,5 +1,5 @@
 # agent-browser-use in a container: the Rust server plus headless Chromium.
-#   make docker      build the image and run it on http://localhost:3000
+#   make docker      build the image and run it on http://localhost:8080
 # Build context is the repo root: docker build -f docker/Dockerfile .
 
 # ---- Build ----
@@ -53,5 +53,5 @@ RUN chmod +x /usr/local/bin/chromium-docker /usr/local/bin/entrypoint.sh \
 USER app
 # Chrome profile (cookies, logins) and chat history live here: mount a volume to keep them.
 VOLUME /data
-EXPOSE 3000
+EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

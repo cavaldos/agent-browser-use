@@ -64,22 +64,22 @@ https://github.com/user-attachments/assets/19edb4dd-3e3f-45e3-8809-b27a6c31be58
    ```sh
    git clone https://github.com/cavaldos/agent-browser-use.git
    cd agent-browser-use
-   make run            # starts the server on port 3000
+   make run            # starts the server on port 8080
    ```
 
    Or run it with Docker: `make docker`. If you installed the binary (see [Install](#install)), just run `agent-browser-use`.
 
-2. The server listens on **port 3000**:
-   - Viewer (watch the agent): **http://localhost:3000**
-   - MCP endpoint (connect agents): **http://localhost:3000/mcp**
+2. The server listens on **port 8080**:
+   - Viewer (watch the agent): **http://localhost:8080**
+   - MCP endpoint (connect agents): **http://localhost:8080/mcp**
 
 Keep the server running while you use your agents. Each MCP connection keeps its own current tab. If another agent already has the viewer's tab, the next agent starts in a new blank tab, up to the shared tab limit. Tabs use the same Chrome profile, so cookies and most website logins are shared. Disconnecting an agent releases its tabs without closing them.
 
 ### Run commands
 
 ```sh
-agent-browser-use                       # web UI + MCP over HTTP (port 3000)
-agent-browser-use -p 8080 -pw secret    # other port, with a password
+agent-browser-use                       # web UI + MCP over HTTP (port 8080)
+agent-browser-use -p 3000 -pw secret    # other port, with a password
 agent-browser-use mcp                   # MCP over stdio (an agent starts it for you); also serves the web UI
 agent-browser-use -version              # print the version
 agent-browser-use -update               # update to the latest release
@@ -89,8 +89,8 @@ From source, use `make`:
 
 | Command | What it does |
 |---|---|
-| `make run` | Run from source. Short options: `make run p=8080 pw=secret engine=brave` |
-| `make run -- -p 8080 -pw secret` | Pass any flag straight to the app |
+| `make run` | Run from source. Short options: `make run p=3000 pw=secret engine=brave` |
+| `make run -- -p 3000 -pw secret` | Pass any flag straight to the app |
 | `make build` | Build `bin/agent-browser-use` |
 | `make test-release` | Dry-run the release pipeline locally (`ARGS=--quick` for a fast check) |
 | `make release V=v1.2.3` | Tag and push a release (maintainers; runs fmt, clippy, tests first) |
@@ -98,13 +98,13 @@ From source, use `make`:
 | `make docker` / `make docker-logs` / `make docker-stop` | Run in Docker, show its logs, stop it |
 | `make docker-warp` | Docker with a Cloudflare WARP container as the browser's proxy |
 
-`PORT=8080`, `HOST=0.0.0.0` and `ARGS="-agent-speed 1"` also work with `make`.
+`PORT=3000`, `HOST=0.0.0.0` and `ARGS="-agent-speed 1"` also work with `make`.
 
 ### Flags
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-port`, `-p` | `3000` | HTTP port |
+| `-port`, `-p` | `8080` | HTTP port |
 | `-pw` | none | Password for the web UI and `/mcp` (or env `AGENT_BROWSER_USE_PASSWORD`) |
 | `-home` | `~/.config/agent-browser-use` | The one folder where everything is stored (see below; or env `AGENT_BROWSER_USE_HOME`) |
 | `-engine` | `auto` | `chromium`, `chrome`, `edge`, `brave`, `vivaldi`, `headless-shell` (lightest), `obscura` (experimental, never chosen by `auto`) |
@@ -135,7 +135,7 @@ On Linux and macOS, stop it with **Terminate** in the menu, `Ctrl+C`, or `kill -
 
 ### Chrome Web Store extensions
 
-**From the local viewer on macOS:** With Google Chrome as the shared browser, open `http://localhost:3000` (or your configured port) and paste a Chrome Web Store listing link into the viewer's address bar. Press Enter to open the install dialog. If the listing is already open in a regular viewer tab, choose **Install in viewer** under the address bar. You can also use the puzzle-piece button beside the address bar to enter a link or ID. Click **Open Chrome Web Store** to start the session. Click **Add to Chrome** in the preview and review the real Chrome permission dialog there. Choose **Return and enable extensions** after installing to keep extensions enabled for that profile. No CLI flags are needed.
+**From the local viewer on macOS:** With Google Chrome as the shared browser, open `http://localhost:8080` (or your configured port) and paste a Chrome Web Store listing link into the viewer's address bar. Press Enter to open the install dialog. If the listing is already open in a regular viewer tab, choose **Install in viewer** under the address bar. You can also use the puzzle-piece button beside the address bar to enter a link or ID. Click **Open Chrome Web Store** to start the session. Click **Add to Chrome** in the preview and review the real Chrome permission dialog there. Choose **Return and enable extensions** after installing to keep extensions enabled for that profile. No CLI flags are needed.
 
 To see installed extensions (including disabled ones), click the puzzle-piece button and choose **Manage installed extensions**. Scroll the Chrome preview, click **Remove** beside an extension, and confirm in Chrome. Use **Return to viewer** when finished; this does not undo changes.
 
@@ -190,7 +190,7 @@ Windows (PowerShell, installs the `.exe` into `%LOCALAPPDATA%\agent-browser-use`
 irm https://raw.githubusercontent.com/cavaldos/agent-browser-use/main/scripts/install.ps1 | iex
 ```
 
-Then run `agent-browser-use`. Viewer: **http://localhost:3000**, MCP endpoint: **http://localhost:3000/mcp**.
+Then run `agent-browser-use`. Viewer: **http://localhost:8080**, MCP endpoint: **http://localhost:8080/mcp**.
 
 Uninstall: `rm ~/.local/bin/agent-browser-use` (Windows: `Remove-Item -Recurse $env:LOCALAPPDATA\agent-browser-use`)
 
@@ -212,14 +212,14 @@ winget install Hibbiki.Chromium
 ## Connecting a coding agent (MCP)
 
 Start the server with a password (`./agent-browser-use -pw your-password`), then point your agent at
-`http://localhost:3000/mcp`. New to MCP, or want the stdio mode? Read the [general guide](docs/MCP.md).
+`http://localhost:8080/mcp`. New to MCP, or want the stdio mode? Read the [general guide](docs/MCP.md).
 
 > **No password?** Start the server without `-pw`, then delete the `Authorization` header / token lines in the snippets below.
 
 ### Claude Code
 
 ```sh
-claude mcp add --transport http agent-browser http://localhost:3000/mcp --header "Authorization: Bearer your-password"
+claude mcp add --transport http agent-browser http://localhost:8080/mcp --header "Authorization: Bearer your-password"
 ```
 
 Or in a project `.mcp.json`:
@@ -229,7 +229,7 @@ Or in a project `.mcp.json`:
   "mcpServers": {
     "agent-browser": {
       "type": "http",
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -244,7 +244,7 @@ Check it with `claude mcp list` or `/mcp`.
 
 ```toml
 [mcp_servers.agent-browser]
-url = "http://localhost:3000/mcp"
+url = "http://localhost:8080/mcp"
 bearer_token_env_var = "AGENT_BROWSER_USE_PASSWORD"
 ```
 
@@ -264,7 +264,7 @@ Restart Codex after editing the file.
   "mcp": {
     "agent-browser": {
       "type": "remote",
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "enabled": true,
       "headers": { "Authorization": "Bearer your-password" }
     }
@@ -282,7 +282,7 @@ Once MCP is enabled, use the common `mcpServers` format:
   "mcpServers": {
     "agent-browser": {
       "type": "http",
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -300,7 +300,7 @@ Ask your agent something like:
 
 > Go to news.ycombinator.com, open the top story and summarize it.
 
-Then open **http://localhost:3000** to watch the agent work.
+Then open **http://localhost:8080** to watch the agent work.
 
 ## Available tools
 
@@ -311,7 +311,7 @@ See [docs/TOOLS.md](docs/TOOLS.md) for the list of MCP tools and recorded flows.
 - Uploads only read from the upload folder (and the download folder), never from other places on the machine. Saved sessions (`states/`) contain cookies: treat them like passwords.
 - The shared browser keeps the cookies of every account you log into. The agent can read any open page and run JavaScript in it, so only log into accounts you are happy for the agent to use.
 - By default `/mcp` only accepts connections from the local machine, and it rejects requests from other websites.
-- Without `-pw`, anyone who can reach port 3000 can open the viewer and drive the browser. Keep it on a trusted network, or set a password.
+- Without `-pw`, anyone who can reach port 8080 can open the viewer and drive the browser. Keep it on a trusted network, or set a password.
 
 ## Build and test
 

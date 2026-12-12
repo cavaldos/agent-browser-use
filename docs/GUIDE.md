@@ -33,13 +33,13 @@ Requires a Rust toolchain (rustup, stable) and Google Chrome.
 
 Builds an image with the server and headless Chromium (amd64 and arm64), then runs it:
 
-    make docker            # build the image and start it on http://localhost:3000 (MCP: /mcp)
+    make docker            # build the image and start it on http://localhost:8080 (MCP: /mcp)
     make docker-logs       # follow the logs
     make docker-stop       # stop and remove the container
 
 Cookies/logins stay in the `agent-browser-use-data` volume, so rebuilding keeps them.
 The port is published on `127.0.0.1` only. `make docker HOST=0.0.0.0` shares the viewer on your network
-(the MCP endpoint is then reachable from it too). Other options: `PORT=8080`, `ARGS="-quality 60 -agent-speed 1"`.
+(the MCP endpoint is then reachable from it too). Other options: `PORT=3000`, `ARGS="-quality 60 -agent-speed 1"`.
 
 ## Connect an agent
 
@@ -48,7 +48,7 @@ There are two ways to connect. Both give the same tools.
 ### Option 1: stdio (the agent starts it)
 
 The agent runs `agent-browser-use mcp` itself. The first time the agent uses the browser while nobody is watching,
-the viewer at **http://localhost:3000** opens in your default browser.
+the viewer at **http://localhost:8080** opens in your default browser.
 
 **Claude Code**
 
@@ -75,18 +75,18 @@ session is open. Then `mcp` just forwards to that server, so everyone shares one
 
 ### Option 2: HTTP (you start the server)
 
-    ./agent-browser-use                 # viewer: http://localhost:3000, MCP: http://localhost:3000/mcp
+    ./agent-browser-use                 # viewer: http://localhost:8080, MCP: http://localhost:8080/mcp
 
 **Claude Code**
 
-    claude mcp add --transport http agent-browser http://localhost:3000/mcp
+    claude mcp add --transport http agent-browser http://localhost:8080/mcp
 
 **Other clients**
 
 ```json
 {
   "mcpServers": {
-    "agent-browser": { "url": "http://localhost:3000/mcp" }
+    "agent-browser": { "url": "http://localhost:8080/mcp" }
   }
 }
 ```
@@ -94,7 +94,7 @@ session is open. Then `mcp` just forwards to that server, so everyone shares one
 (VS Code uses the `"servers"` key and needs `"type": "http"`.)
 
 Then ask your agent something like *"Go to news.ycombinator.com, open the top story and summarize it"*, and open
-http://localhost:3000 to watch.
+http://localhost:8080 to watch.
 
 ## MCP tools
 
@@ -165,7 +165,7 @@ Downloads go to `downloads/` and uploads are read from `uploads/` (both inside t
 
 ## Options
 
-    ./agent-browser-use -port 8080              # another port
+    ./agent-browser-use -port 3000              # another port
     ./agent-browser-use -agent-speed 1          # animate the agent's cursor and typing so people can follow (default 0 = instant)
     ./agent-browser-use -open=false             # don't open the viewer automatically
     ./agent-browser-use -agent-idle 1m          # agent hands back control after 1 idle minute (default 15s, 0 = never)
@@ -265,7 +265,7 @@ server logs a one-time warning if it sees that combination.
 - The shared browser keeps the cookies of every account you log into. The agent can read any open page and run
   JavaScript in it, so only log into accounts you are fine with the agent using.
 - By default `/mcp` only accepts connections from this machine. It also rejects requests from other websites (checks `Origin`).
-- Anyone on your LAN with the link can open the viewer (port 3000) and drive the browser, so keep it on a trusted network.
+- Anyone on your LAN with the link can open the viewer (port 8080) and drive the browser, so keep it on a trusted network.
 - `browser_file_upload` can only send files from the upload and download folders. Saved sessions in `states/` hold cookies and storage in plain files (mode 600): treat them like passwords.
 - Only `http(s)` addresses can be opened. `file://`, `chrome://` and similar are blocked.
 

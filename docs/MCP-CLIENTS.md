@@ -1,7 +1,7 @@
 # Connecting other coding agents
 
 Basics (HTTP vs stdio, password) are in [MCP.md](MCP.md). Below, each client has a plain setup and a **with password**
-setup. Replace `your-password` with the value you passed to `-pw`. Examples assume the server is at `http://localhost:3000/mcp`.
+setup. Replace `your-password` with the value you passed to `-pw`. Examples assume the server is at `http://localhost:8080/mcp`.
 
 Claude Code, Codex, OpenCode and Pi are in the [README](../README.md#connecting-a-coding-agent-mcp).
 
@@ -12,7 +12,7 @@ Config formats change between client versions, so check the client's own docs if
 `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
 
 ```json
-{ "mcpServers": { "agent-browser": { "url": "http://localhost:3000/mcp" } } }
+{ "mcpServers": { "agent-browser": { "url": "http://localhost:8080/mcp" } } }
 ```
 
 With password:
@@ -21,7 +21,7 @@ With password:
 {
   "mcpServers": {
     "agent-browser": {
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -33,7 +33,7 @@ With password:
 `.vscode/mcp.json` (VS Code uses `servers` and needs `type`):
 
 ```json
-{ "servers": { "agent-browser": { "type": "http", "url": "http://localhost:3000/mcp" } } }
+{ "servers": { "agent-browser": { "type": "http", "url": "http://localhost:8080/mcp" } } }
 ```
 
 With password. VS Code can ask you for it instead of storing it in the file:
@@ -46,7 +46,7 @@ With password. VS Code can ask you for it instead of storing it in the file:
   "servers": {
     "agent-browser": {
       "type": "http",
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer ${input:abu-password}" }
     }
   }
@@ -58,7 +58,7 @@ With password. VS Code can ask you for it instead of storing it in the file:
 `~/.codeium/windsurf/mcp_config.json` (the URL field is `serverUrl`):
 
 ```json
-{ "mcpServers": { "agent-browser": { "serverUrl": "http://localhost:3000/mcp" } } }
+{ "mcpServers": { "agent-browser": { "serverUrl": "http://localhost:8080/mcp" } } }
 ```
 
 With password:
@@ -67,7 +67,7 @@ With password:
 {
   "mcpServers": {
     "agent-browser": {
-      "serverUrl": "http://localhost:3000/mcp",
+      "serverUrl": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -77,13 +77,13 @@ With password:
 ## Gemini CLI
 
 ```sh
-gemini mcp add --transport http agent-browser http://localhost:3000/mcp
+gemini mcp add --transport http agent-browser http://localhost:8080/mcp
 ```
 
 With password:
 
 ```sh
-gemini mcp add --transport http --header "Authorization: Bearer your-password" agent-browser http://localhost:3000/mcp
+gemini mcp add --transport http --header "Authorization: Bearer your-password" agent-browser http://localhost:8080/mcp
 ```
 
 Or in `~/.gemini/settings.json` (the URL field is `httpUrl`):
@@ -92,7 +92,7 @@ Or in `~/.gemini/settings.json` (the URL field is `httpUrl`):
 {
   "mcpServers": {
     "agent-browser": {
-      "httpUrl": "http://localhost:3000/mcp",
+      "httpUrl": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -104,7 +104,7 @@ Or in `~/.gemini/settings.json` (the URL field is `httpUrl`):
 Extension's **MCP Servers** panel → **Configure MCP Servers**:
 
 ```json
-{ "mcpServers": { "agent-browser": { "type": "streamableHttp", "url": "http://localhost:3000/mcp" } } }
+{ "mcpServers": { "agent-browser": { "type": "streamableHttp", "url": "http://localhost:8080/mcp" } } }
 ```
 
 With password:
@@ -114,7 +114,7 @@ With password:
   "mcpServers": {
     "agent-browser": {
       "type": "streamableHttp",
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
@@ -126,7 +126,7 @@ With password:
 `settings.json`:
 
 ```json
-{ "context_servers": { "agent-browser": { "url": "http://localhost:3000/mcp" } } }
+{ "context_servers": { "agent-browser": { "url": "http://localhost:8080/mcp" } } }
 ```
 
 With password:
@@ -135,7 +135,7 @@ With password:
 {
   "context_servers": {
     "agent-browser": {
-      "url": "http://localhost:3000/mcp",
+      "url": "http://localhost:8080/mcp",
       "headers": { "Authorization": "Bearer your-password" }
     }
   }
